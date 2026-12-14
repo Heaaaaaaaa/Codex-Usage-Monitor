@@ -30,7 +30,7 @@ CSV export writes the currently filtered usage events to a location you choose. 
 
 Automatic pricing updates are enabled by default and can be disabled in **Settings > Rates**. While running, the app checks the public `https://developers.openai.com/api/docs/pricing.md` document at most once every 24 hours, starting on launch. **Check official pricing now** can also request a check. The request contains no Codex logs, model-use history, project paths, chat titles, account credentials, or API key. OpenAI receives ordinary connection metadata such as your IP address. The app uses an ephemeral HTTP session without stored cookies or credentials and does not follow redirects.
 
-The downloaded Standard short-context catalog is stored locally. Failed or incompatible responses leave saved rates unchanged, so usage tracking continues offline. Choosing **Open Pricing Source** opens the public OpenAI pricing page in your default browser without adding local usage data to the URL.
+The downloaded Standard short- and long-context catalog is stored locally. Failed or incompatible responses leave saved rates unchanged, so usage tracking continues offline. Choosing **Open Pricing Source** opens the public OpenAI pricing page in your default browser without adding local usage data to the URL.
 
 ## Optional Account Reset Sync
 

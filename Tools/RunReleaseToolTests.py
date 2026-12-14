@@ -128,7 +128,7 @@ def test_parse_cache_safeguards() -> None:
         "session index changes do not invalidate parsed token files",
         "package: all",
         "package-dmg: all",
-        "parseCacheVersion = 8",
+        "parseCacheVersion = 9",
         "UsageEventSignature",
         "last_token_usage",
         "threadSpawnMarker",
@@ -142,13 +142,13 @@ def test_parse_cache_safeguards() -> None:
 
 def test_release_version_validation() -> None:
     repo = Path(__file__).resolve().parent.parent
-    version, build, errors = release_version_errors(repo, "v0.5.5")
-    require_equal(version, "0.5.5", "release version")
-    require_equal(build, "17", "release build")
+    version, build, errors = release_version_errors(repo, "v0.6.0")
+    require_equal(version, "0.6.0", "release version")
+    require_equal(build, "18", "release build")
     require_equal(errors, [], "live release metadata validates")
 
     _, _, bad_tag_errors = release_version_errors(repo, "v9.9.9")
-    require(any("release tag must be v0.5.5" in error for error in bad_tag_errors), "mismatched release tag rejected")
+    require(any("release tag must be v0.6.0" in error for error in bad_tag_errors), "mismatched release tag rejected")
 
     with tempfile.TemporaryDirectory() as folder:
         fixture = Path(folder)
@@ -213,12 +213,14 @@ def test_publish_workflow_safeguards() -> None:
 def test_pricing_manifest_metadata() -> None:
     repo = Path(__file__).resolve().parent.parent
     pricing = pricing_metadata(repo)
-    require_equal(pricing["verifiedDate"], "2026-10-14", "pricing verification date")
-    require_equal(len(pricing["rates"]), 14, "manifest includes only shipped default rates")
-    require_equal(pricing["rates"][0]["model"], "gpt-6.1-sol", "manifest includes GPT-6.1 Sol")
-    require_equal(pricing["rates"][0]["inputPerMillion"], 2.0, "manifest includes GPT-6.1 input rate")
-    require_equal(pricing["rates"][0]["cachedInputPerMillion"], 0.1, "manifest includes GPT-6.1 cached rate")
-    require_equal(pricing["rates"][0]["outputPerMillion"], 10.0, "manifest includes GPT-6.1 output rate")
+    require_equal(pricing["verifiedDate"], "2026-12-14", "pricing verification date")
+    require_equal(len(pricing["rates"]), 18, "manifest includes only shipped default rates")
+    require_equal(pricing["rates"][0]["model"], "gpt-6.3-astra", "manifest includes GPT-6.3 Astra")
+    require_equal(pricing["rates"][0]["inputPerMillion"], 8.0, "manifest includes GPT-6.3 input rate")
+    require_equal(pricing["rates"][0]["cachedInputPerMillion"], 0.4, "manifest includes GPT-6.3 cached rate")
+    require_equal(pricing["rates"][0]["outputPerMillion"], 40.0, "manifest includes GPT-6.3 output rate")
+    require_equal(pricing["longContextAboveInputTokens"], 272000, "context threshold")
+    require_equal(pricing["longContextRates"][0]["outputPerMillion"], 60.0, "long-context Astra output")
     require("cache writes" in pricing["limitations"], "manifest discloses cache-write limitation")
     pro_rate = next(rate for rate in pricing["rates"] if rate["model"] == "gpt-5.5-pro")
     require_equal(pro_rate["cachedInputPerMillion"], 0.0, "manifest does not invent a Pro cached-input rate")
@@ -254,7 +256,7 @@ def test_demo_fixture_generation() -> None:
                     token_events.append(row)
 
         require_equal(len(token_events), len(DEMO_SESSIONS), "one token event per demo chat")
-        require_equal(models, {"gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"}, "demo uses priced models")
+        require_equal(models, {"gpt-6.3-astra", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"}, "demo uses priced models")
         require_equal(
             projects,
             {"/Users/demo/Projects/Atlas", "/Users/demo/Projects/Launchpad", "/Users/demo/Projects/Northstar"},

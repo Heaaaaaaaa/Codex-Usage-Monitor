@@ -58,6 +58,7 @@ struct UsageEntry: Codable, Identifiable, Hashable {
     let tokens: UsageTokens
     let sourceFile: String
     var responseID: String? = nil
+    var isSingleRequest = false
 }
 
 private struct UsageEventSignature: Hashable {
@@ -479,6 +480,7 @@ final class UsageStore: ObservableObject {
     @Published var isRefreshing: Bool = false
     @Published var rates: [ModelRate] = UsageStore.defaultRates {
         didSet {
+            longRatesByShortRate = nil
             normalizedRates = nil
             resolvedRates.removeAll(keepingCapacity: true)
         }
@@ -506,6 +508,7 @@ final class UsageStore: ObservableObject {
     private var refreshPending = false
     private var lastRefreshStartedAt: Date?
     private var dataSourceRevision: UInt64 = 0
+    private var longRatesByShortRate: [ModelRate: ModelRate]?
     private var normalizedRates: [String: ModelRate]?
     private var resolvedRates: [String: ResolvedRate] = [:]
 
@@ -538,6 +541,12 @@ final class UsageStore: ObservableObject {
         let known = Set(result.map { Self.normalizedModelIdentifier($0.model) })
         result.append(contentsOf: Self.defaultRates.filter { !known.contains(Self.normalizedModelIdentifier($0.model)) })
         return result
+    }
+
+    var officialLongRates: [ModelRate] {
+        guard let catalog = pricingCatalog, let long = catalog.longContextRates else { return Self.defaultLongContextRates }
+        let known = Set(catalog.rates.map(\.model))
+        return long + Self.defaultLongContextRates.filter { !known.contains($0.model) }
     }
 
     func setAccountResetSyncEnabled(
@@ -644,10 +653,16 @@ final class UsageStore: ObservableObject {
         }
         let previous = officialRates
         let overrides = Set(preferences.stringArray(forKey: "pricingOverrides.v1") ?? [])
-        rates = PricingCatalog.mergedRates(current: rates, previous: previous, incoming: catalog.rates, overrides: overrides)
+        let merged = PricingCatalog.mergedRates(current: rates, previous: previous, incoming: catalog.rates, overrides: overrides)
+        let oldLong = officialLongRates
+        longRatesByShortRate = nil
         pricingCatalog = catalog
         if let data = try? JSONEncoder().encode(catalog) { preferences.set(data, forKey: "pricingCatalog.v1") }
-        saveRates()
+        if merged != rates {
+            applyRates(merged)
+        } else if oldLong != officialLongRates {
+            recompute()
+        }
         pricingUpdateMessage = Self.pricingCheckedMessage(catalog.checkedAt)
     }
 
@@ -763,10 +778,21 @@ final class UsageStore: ObservableObject {
         modelOptionRows = makeBreakdown(entries: windowed, by: { $0.model }, label: { $0.model.isEmpty ? "unknown" : $0.model }, limit: nil)
 
         let visible = applyScope(to: windowed)
+        usesMonthlyBuckets = false
+        historyBounds = nil
+        if dateWindow == .lifetime, let first = visible.first {
+            var start = first.timestamp
+            var end = start
+            for entry in visible {
+                start = min(start, entry.timestamp)
+                end = max(end, entry.timestamp)
+            }
+            historyBounds = (start, end)
+        }
         let visibleSummary = makeSummary(entries: visible)
         summary = visibleSummary
         averageCostPerMillion = Self.averageCostPerMillion(tokens: visibleSummary.tokens.total, cost: visibleSummary.cost)
-        thirtyDayCostPace = makeThirtyDayCostPace(entries: visible, cost: visibleSummary.cost)
+        thirtyDayCostPace = makeThirtyDayCostPace(cost: visibleSummary.cost)
         comparison = makeComparison(current: visibleSummary, now: now)
         costRows = makeCostRows(entries: visible, totalCost: visibleSummary.cost)
         if scopeMode == .all || selectedScopeID.isEmpty {
@@ -779,9 +805,9 @@ final class UsageStore: ObservableObject {
             modelRows = makeBreakdown(entries: visible, by: { $0.model }, label: { $0.model.isEmpty ? "unknown" : $0.model })
         }
         dailyRows = makeDailyRows(entries: visible, now: now)
+        hourlyRows = dateWindow == .today ? makeHourlyRows(entries: visible, now: now) : []
         recentRows = makeRecentRows(entries: visible)
-        pricingCoverage = makePricingCoverage(entries: visible)
-        unpricedModelNames = makeUnpricedModelNames(entries: visible)
+        (pricingCoverage, unpricedModelNames) = pricingReport(entries: visible)
         healthStatus = makeHealthStatus(windowed: windowed, visible: visible)
         statusChanged?(menuTitle)
     }
@@ -796,12 +822,10 @@ final class UsageStore: ObservableObject {
         }
     }
 
-    func setScopeMode(_ value: ScopeMode) {
+    func setScopeMode(_ value: ScopeMode, id: String = "") {
         scopeMode = value
-        selectedScopeID = ""
         preferences.set(value.rawValue, forKey: Self.scopeModeKey)
-        preferences.removeObject(forKey: Self.selectedScopeKey)
-        recompute()
+        setSelectedScope(value == .all ? "" : id)
     }
 
     func setSelectedScope(_ value: String) {
@@ -828,8 +852,9 @@ final class UsageStore: ObservableObject {
 
     private func recordRateOverrides() {
         let official = Dictionary(officialRates.map { (Self.normalizedModelIdentifier($0.model), $0) }, uniquingKeysWith: { first, _ in first })
-        let overrides = rates.filter {
-            official[Self.normalizedModelIdentifier($0.model)] != $0
+        let overrides = rates.filter { row in
+            let standard = official[Self.normalizedModelIdentifier(row.model)]
+            return standard.map { $0 != row } ?? (row != Self.zeroRate(row.model))
         }.map { Self.normalizedModelIdentifier($0.model) }
         preferences.set(overrides, forKey: "pricingOverrides.v1")
     }
@@ -1119,11 +1144,8 @@ final class UsageStore: ObservableObject {
     }
 
     private func entriesInSelectedWindow(now: Date = Date()) -> [UsageEntry] {
-        let cutoff = dateWindow.startDate(now: now)
-        return entries.filter { entry in
-            if let cutoff, entry.timestamp < cutoff { return false }
-            return true
-        }
+        guard let cutoff = dateWindow.startDate(now: now) else { return entries }
+        return entries.filter { $0.timestamp >= cutoff }
     }
 
     private func entries(in range: Range<Date>) -> [UsageEntry] {
@@ -1133,16 +1155,19 @@ final class UsageStore: ObservableObject {
     }
 
     private func applyScope(to entries: [UsageEntry]) -> [UsageEntry] {
-        entries.filter { entry in
-            switch scopeMode {
+        let mode = scopeMode
+        let id = selectedScopeID
+        guard mode != .all, !id.isEmpty else { return entries }
+        return entries.filter { entry in
+            switch mode {
             case .all:
                 return true
             case .project:
-                return selectedScopeID.isEmpty || entry.projectPath == selectedScopeID
+                return entry.projectPath == id
             case .chat:
-                return selectedScopeID.isEmpty || entry.sessionID == selectedScopeID
+                return entry.sessionID == id
             case .model:
-                return selectedScopeID.isEmpty || entry.model == selectedScopeID
+                return entry.model == id
             }
         }
     }
@@ -1174,21 +1199,20 @@ final class UsageStore: ObservableObject {
     private func makeBreakdown(entries: [UsageEntry], by key: (UsageEntry) -> String, label: (UsageEntry) -> String, limit: Int? = 8) -> [BreakdownRow] {
         var grouped: [String: (label: String, tokens: UsageTokens, cost: Double, count: Int)] = [:]
         for entry in entries {
-            let id = key(entry).isEmpty ? "unknown" : key(entry)
-            let name = label(entry).isEmpty ? "Unknown" : label(entry)
-            let existing = grouped[id] ?? (name, .zero, 0, 0)
-            grouped[id] = (
-                label: existing.label,
-                tokens: existing.tokens + entry.tokens,
-                cost: existing.cost + cost(for: entry),
-                count: existing.count + 1
-            )
+            let raw = key(entry)
+            let id = raw.isEmpty ? "unknown" : raw
+            if let group = grouped[id] {
+                grouped[id] = (group.label, group.tokens + entry.tokens, group.cost + cost(for: entry), group.count + 1)
+            } else {
+                let name = label(entry)
+                grouped[id] = (name.isEmpty ? "Unknown" : name, entry.tokens, cost(for: entry), 1)
+            }
         }
         let rows = grouped.map { key, value in
             BreakdownRow(
                 id: key,
                 label: value.label,
-                detail: "\(value.count) events",
+                detail: value.count == 1 ? "1 event" : "\(value.count) events",
                 tokens: value.tokens,
                 cost: value.cost
             )
@@ -1203,15 +1227,37 @@ final class UsageStore: ObservableObject {
         return rows.prefix(limit).map { $0 }
     }
 
+    private(set) var hourlyRows: [DailyUsageRow] = []
+    private(set) var usesMonthlyBuckets = false
+    private var historyBounds: (first: Date, last: Date)?
+
+    private func makeHourlyRows(entries: [UsageEntry], now: Date) -> [DailyUsageRow] {
+        let calendar = Calendar.current
+        guard !entries.isEmpty, let day = calendar.dateInterval(of: .day, for: now) else { return [] }
+        var buckets = Array(repeating: (UsageTokens.zero, 0.0), count: Int(ceil(day.duration / 3600)))
+        for entry in entries where day.start <= entry.timestamp && entry.timestamp < day.end {
+            let hour = Int(entry.timestamp.timeIntervalSince(day.start) / 3600)
+            buckets[hour].0 = buckets[hour].0 + entry.tokens
+            buckets[hour].1 += cost(for: entry)
+        }
+        let formatter = DateFormatter()
+        formatter.dateFormat = day.duration > 86400 ? "HH:mm z" : "HH:mm"
+        return buckets.enumerated().map { index, value in
+            let date = day.start.addingTimeInterval(Double(index) * 3600)
+            return DailyUsageRow(id: "hour-\(index)", label: formatter.string(from: date), tokens: value.0, cost: value.1)
+        }
+    }
+
     private func makeDailyRows(entries: [UsageEntry], now: Date) -> [DailyUsageRow] {
         guard !entries.isEmpty else {
             return []
         }
 
         let calendar = Calendar.current
-        let earliest = entries.map(\.timestamp).min() ?? now
-        let latest = entries.map(\.timestamp).max() ?? now
+        let earliest = historyBounds?.first ?? now
+        let latest = historyBounds?.last ?? now
         let monthly = dateWindow == .lifetime && (calendar.dateComponents([.day], from: earliest, to: latest).day ?? 0) > 366
+        usesMonthlyBuckets = monthly
         let component: Calendar.Component = monthly ? .month : .day
         var grouped: [Date: (tokens: UsageTokens, cost: Double)] = [:]
         for entry in entries {
@@ -1262,13 +1308,13 @@ final class UsageStore: ObservableObject {
 
     var historyCaption: String {
         guard dateWindow == .lifetime else { return dateWindow.title }
-        guard let first = entries.map(\.timestamp).min(), let last = entries.map(\.timestamp).max() else { return "Available local logs" }
+        guard let (first, last) = historyBounds else { return "Available local logs" }
         let formatter = DateFormatter()
         formatter.dateFormat = "MMM d, yyyy"
         return "Local: \(formatter.string(from: first)) - \(formatter.string(from: last))"
     }
 
-    private func makeThirtyDayCostPace(entries: [UsageEntry], cost: Double) -> Double {
+    private func makeThirtyDayCostPace(cost: Double) -> Double {
         guard cost > 0 else {
             return 0
         }
@@ -1276,7 +1322,7 @@ final class UsageStore: ObservableObject {
         if let windowDays = dateWindow.days {
             days = Double(max(windowDays, 1))
         } else {
-            days = Self.activeDayCount(entries: entries)
+            days = activeDayCount()
         }
         return cost / max(days, 1) * 30
     }
@@ -1319,7 +1365,7 @@ final class UsageStore: ObservableObject {
         }
         return newest.map { entry in
                 RecentActivityRow(
-                    id: entry.id,
+                    id: entry.responseID ?? entry.id,
                     time: Self.activityTimeFormatter.string(from: entry.timestamp),
                     title: entry.chatTitle.isEmpty ? "Untitled chat" : entry.chatTitle,
                     detail: "\(Self.shortProjectName(entry.projectPath)) / \(entry.model.isEmpty ? "unknown" : entry.model)",
@@ -1334,7 +1380,7 @@ final class UsageStore: ObservableObject {
     }
 
     private func costComponents(for entry: UsageEntry) -> CostComponents {
-        let rate = rateForModel(entry.model)
+        let rate = effectiveRate(for: entry) ?? Self.zeroRate(entry.model)
         let components = BillableTokenComponents(tokens: entry.tokens)
         return CostComponents(
             inputTokens: components.inputTokens,
@@ -1348,8 +1394,17 @@ final class UsageStore: ObservableObject {
         )
     }
 
-    private func rateForModel(_ model: String) -> ModelRate {
-        configuredRateForModel(model) ?? Self.zeroRate(model)
+    private func effectiveRate(for entry: UsageEntry) -> ModelRate? {
+        guard let short = configuredRateForModel(entry.model) else { return nil }
+        guard entry.isSingleRequest, entry.tokens.totalInput > Self.longContextThreshold else { return short }
+        if longRatesByShortRate == nil {
+            let long = Dictionary(officialLongRates.map { ($0.model, $0) }, uniquingKeysWith: { first, _ in first })
+            var lookup: [ModelRate: ModelRate] = [:]
+            for rate in officialRates { lookup[rate] = long[rate.model] }
+            longRatesByShortRate = lookup
+        }
+        // An edited short rate is a flat user override, not a published price.
+        return longRatesByShortRate?[short] ?? short
     }
 
     private func configuredRateForModel(_ model: String) -> ModelRate? {
@@ -1439,16 +1494,10 @@ final class UsageStore: ObservableObject {
             && validated.day == day
     }
 
-    private func makePricingCoverage(entries: [UsageEntry]) -> PricingCoverage {
-        entries.reduce(.empty) { partial, entry in
-            partial + pricingCoverage(for: entry)
-        }
-    }
-
     private func pricingCoverage(for entry: UsageEntry) -> PricingCoverage {
         let components = BillableTokenComponents(tokens: entry.tokens)
         guard components.totalTokens > 0,
-              let rate = configuredRateForModel(entry.model) else {
+              let rate = effectiveRate(for: entry) else {
             return PricingCoverage(pricedTokens: 0, observedTokens: components.totalTokens)
         }
 
@@ -1465,22 +1514,25 @@ final class UsageStore: ObservableObject {
         return PricingCoverage(pricedTokens: pricedTokens, observedTokens: components.totalTokens)
     }
 
-    private func makeUnpricedModelNames(entries: [UsageEntry]) -> [String] {
+    private func pricingReport(entries: [UsageEntry]) -> (PricingCoverage, [String]) {
+        var total = PricingCoverage.empty
         var grouped: [String: Int] = [:]
         for entry in entries {
             let coverage = pricingCoverage(for: entry)
+            total = total + coverage
             guard coverage.unpricedTokens > 0 else {
                 continue
             }
             let model = entry.model.isEmpty ? "unknown" : entry.model
             grouped[model, default: 0] += coverage.unpricedTokens
         }
-        return grouped
+        let names = grouped
             .sorted { lhs, rhs in
                 if lhs.value == rhs.value { return lhs.key < rhs.key }
                 return lhs.value > rhs.value
             }
             .map(\.key)
+        return (total, names)
     }
 
     private func makeHealthStatus(windowed: [UsageEntry], visible: [UsageEntry]) -> UsageHealthStatus {
@@ -1606,7 +1658,7 @@ final class UsageStore: ObservableObject {
     }
 
     private func applyParsedUsage(_ parsed: LocalUsageParseResult, scanDays: Int?) {
-        let sortedEntries = parsed.entries.sorted { $0.timestamp > $1.timestamp }
+        let sortedEntries = parsed.entries
         entries = sortedEntries
         latestLimits = parsed.latestLimit
         loadedDays = scanDays
@@ -1652,7 +1704,7 @@ final class UsageStore: ObservableObject {
         let files = sessionFiles(cutoff: cutoff, codexHome: source.codexHome)
         var allEntries: [UsageEntry] = []
         var limitCandidates: [RateLimitSnapshot] = []
-        var seenEntrySignatures = Set<UsageEventSignature>()
+        var signatureIndices: [UsageEventSignature: Int] = [:]
         var seenResponseIDs = Set<String>()
         var parseIssueCount = 0
         var latestParseIssue: String?
@@ -1670,10 +1722,19 @@ final class UsageStore: ObservableObject {
                 cachedFileCount: &cachedFileCount
             )
             for entry in parsed.entries where cutoff.map({ entry.timestamp >= $0 }) ?? true {
-                if let responseID = entry.responseID, !seenResponseIDs.insert(responseID).inserted { continue }
-                guard seenEntrySignatures.insert(UsageEventSignature(entry: entry)).inserted else {
+                // Prefer identified requests to legacy copies. Equal counters alone
+                // cannot collapse two responses that have distinct IDs.
+                let signature = UsageEventSignature(entry: entry)
+                if let id = entry.responseID {
+                    guard seenResponseIDs.insert(id).inserted else { continue }
+                    if let index = signatureIndices[signature], allEntries[index].responseID == nil {
+                        allEntries[index] = entry
+                        continue
+                    }
+                } else if signatureIndices[signature] != nil {
                     continue
                 }
+                signatureIndices[signature] = allEntries.count
                 allEntries.append(entry)
             }
             parseIssueCount += parsed.parseIssueCount
@@ -1693,7 +1754,7 @@ final class UsageStore: ObservableObject {
         }
 
         return LocalUsageParseResult(
-            entries: allEntries,
+            entries: allEntries.sorted { $0.timestamp > $1.timestamp },
             latestLimit: preferredRateLimitSnapshot(limitCandidates, now: Date()),
             scannedFileCount: files.count,
             cachedFileCount: cachedFileCount,
@@ -1817,7 +1878,8 @@ final class UsageStore: ObservableObject {
                     model: entry.model,
                     tokens: entry.tokens,
                     sourceFile: entry.sourceFile,
-                    responseID: entry.responseID
+                    responseID: entry.responseID,
+                    isSingleRequest: entry.isSingleRequest
                 )
             }
             return updatedFile
@@ -1969,7 +2031,7 @@ final class UsageStore: ObservableObject {
             codexHome.appendingPathComponent("sessions"),
             codexHome.appendingPathComponent("archived_sessions")
         ]
-        let resourceKeys: [URLResourceKey] = [.contentModificationDateKey]
+        let resourceKeys: [URLResourceKey] = [.contentModificationDateKey, .isRegularFileKey]
         var urls: [URL] = []
         var seenRelativePaths = Set<String>()
         for folder in folders {
@@ -1984,7 +2046,8 @@ final class UsageStore: ObservableObject {
                 }
             for url in candidates {
                 let resolvedFilePath = url.resolvingSymlinksInPath().standardizedFileURL.path
-                guard resolvedFilePath.hasPrefix(resolvedFolderPath) else {
+                guard resolvedFilePath.hasPrefix(resolvedFolderPath),
+                      (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
                     continue
                 }
                 let rawRelativePath = String(resolvedFilePath.dropFirst(resolvedFolderPath.count))
@@ -2102,6 +2165,7 @@ final class UsageStore: ObservableObject {
                         var entry = makeEntry(timestamp: timestamp, sessionID: sessionID, chatTitle: chatTitle, project: currentProject,
                                               model: resolvedModel(payload["model"] as? String ?? currentModel, at: timestamp), tokens: usage, file: url, line: lineNumber)
                         entry.responseID = response
+                        entry.isSingleRequest = true
                         // Most records mirror token_count. Only an explicit compaction
                         // marker can make an otherwise unmatched request additional usage.
                         if compactedResponses.contains(response) {
@@ -2184,8 +2248,11 @@ final class UsageStore: ObservableObject {
 
             if let usage, usage.hasTokenBreakdown {
                 var matchedResponse: String?
-                if let request = latestRequest, request.usage == usage || (totalUsage != nil && request.cumulative == totalUsage) {
-                    pendingRequests.removeValue(forKey: request.id)
+                var matchedRequest: UsageEntry?
+                if let request = latestRequest,
+                   request.usage == usage || (info["last_token_usage"] is [String: Any] && totalUsage != nil && request.cumulative == totalUsage) {
+                    latestRequest = nil
+                    matchedRequest = pendingRequests.removeValue(forKey: request.id)
                     guard countedResponses.insert(request.id).inserted else { return true }
                     matchedResponse = request.id
                 }
@@ -2194,12 +2261,13 @@ final class UsageStore: ObservableObject {
                         sessionID: sessionID,
                         chatTitle: chatTitle,
                         project: currentProject,
-                        model: resolvedModel,
+                        model: matchedRequest.flatMap { $0.model == "unknown" ? nil : $0.model } ?? resolvedModel,
                         tokens: usage,
                         file: url,
                         line: lineNumber
                     )
                 entry.responseID = matchedResponse
+                entry.isSingleRequest = matchedRequest != nil || info["last_token_usage"] is [String: Any]
                 entries.append(entry)
             }
             return true
@@ -2306,11 +2374,14 @@ final class UsageStore: ObservableObject {
             guard let chunk, !chunk.isEmpty else {
                 break
             }
+            // Only search new bytes and compact once per chunk.
+            var search = buffer.endIndex
             buffer.append(chunk)
-
-            while let range = buffer.range(of: newline) {
-                let lineData = buffer.subdata(in: buffer.startIndex..<range.lowerBound)
-                buffer.removeSubrange(buffer.startIndex..<range.upperBound)
+            var start = buffer.startIndex
+            while let range = buffer.range(of: newline, in: search..<buffer.endIndex) {
+                let lineData = buffer.subdata(in: start..<range.lowerBound)
+                start = range.upperBound
+                search = start
                 if discardingOversizedLine {
                     discardingOversizedLine = false
                     lineNumber += 1
@@ -2322,6 +2393,7 @@ final class UsageStore: ObservableObject {
                 }
             }
 
+            if start > buffer.startIndex { buffer.removeSubrange(buffer.startIndex..<start) }
             if buffer.count > maximumLineBytes(for: buffer) {
                 if !discardingOversizedLine && shouldDecodeLine(buffer) {
                     recordLineIssue("exceeds the \(maximumLineBytes(for: buffer) / (1024 * 1024)) MB safety limit")
@@ -2534,14 +2606,19 @@ final class UsageStore: ObservableObject {
     }
 
     nonisolated private static func tokens(from dict: [String: Any]) -> UsageTokens {
-        let input = max(intValue(dict["input_tokens"]) ?? 0, 0)
-        let output = max(intValue(dict["output_tokens"]) ?? 0, 0)
-        let reportedTotal = max(intValue(dict["total_tokens"]) ?? 0, 0)
+        // Reject impossible counters before arithmetic on untrusted JSON.
+        func count(_ key: String) -> Int {
+            guard let value = intValue(dict[key]), (0...1_000_000_000_000).contains(value) else { return 0 }
+            return value
+        }
+        let input = count("input_tokens")
+        let output = count("output_tokens")
+        let reportedTotal = count("total_tokens")
         return UsageTokens(
             input: input,
-            cachedInput: max(intValue(dict["cached_input_tokens"]) ?? 0, 0),
+            cachedInput: count("cached_input_tokens"),
             output: output,
-            reasoningOutput: max(intValue(dict["reasoning_output_tokens"]) ?? 0, 0),
+            reasoningOutput: count("reasoning_output_tokens"),
             total: reportedTotal > 0 ? reportedTotal : input + output
         )
     }
@@ -2732,9 +2809,8 @@ final class UsageStore: ObservableObject {
         return (current - previous) / previous
     }
 
-    private static func activeDayCount(entries: [UsageEntry]) -> Double {
-        guard let earliest = entries.map(\.timestamp).min(),
-              let latest = entries.map(\.timestamp).max() else {
+    private func activeDayCount() -> Double {
+        guard let (earliest, latest) = historyBounds else {
             return 30
         }
         let start = Calendar.current.startOfDay(for: earliest)
@@ -2760,7 +2836,7 @@ final class UsageStore: ObservableObject {
 
     static func resetText(_ limit: WindowLimit?, now: Date = Date()) -> String {
         guard let date = limit?.resetsAt else { return "Reset unknown" }
-        let remaining = Int(date.timeIntervalSince(now))
+        guard let remaining = Int(exactly: date.timeIntervalSince(now).rounded(.towardZero)) else { return "Unknown" }
         if remaining <= 0 { return "expired" }
         let days = remaining / 86_400
         let hours = (remaining % 86_400) / 3_600
@@ -2802,7 +2878,7 @@ final class UsageStore: ObservableObject {
         guard let date else {
             return "Expiry unknown"
         }
-        let remaining = Int(date.timeIntervalSince(now))
+        guard let remaining = Int(exactly: date.timeIntervalSince(now).rounded(.towardZero)) else { return "Unknown" }
         if remaining <= 0 {
             return "expired"
         }
@@ -2857,7 +2933,16 @@ final class UsageStore: ObservableObject {
                 ? 1
                 : preferences.integer(forKey: modelRateCatalogVersionKey)
             if savedCatalogVersion < defaultRateCatalogVersion {
-                savedRates = migratedRates(savedRates, fromVersion: savedCatalogVersion)
+                let cached = preferences.data(forKey: "pricingCatalog.v1").flatMap {
+                    try? JSONDecoder().decode(PricingCatalog.self, from: $0)
+                }
+                let overrides = Set(preferences.stringArray(forKey: "pricingOverrides.v1") ?? [])
+                savedRates = migratedRates(savedRates, fromVersion: savedCatalogVersion, cached: cached, overrides: overrides)
+                // Revalidate the old short-only catalog before offering it as a reset target.
+                if cached?.longContextRates == nil {
+                    preferences.removeObject(forKey: "pricingCatalog.v1")
+                    preferences.removeObject(forKey: "pricingLastAttempt.v1")
+                }
                 persistRates(savedRates, preferences: preferences)
             }
             return savedRates
@@ -2883,11 +2968,15 @@ final class UsageStore: ObservableObject {
     }
 
     static let defaultRates: [ModelRate] = [
+        ModelRate(model: "gpt-6.3-astra", inputPerMillion: 8.00, cachedInputPerMillion: 0.40, outputPerMillion: 40.00),
+        ModelRate(model: "gpt-6.2-astra", inputPerMillion: 8.00, cachedInputPerMillion: 0.40, outputPerMillion: 40.00),
+        ModelRate(model: "gpt-6.2-sol", inputPerMillion: 2.00, cachedInputPerMillion: 0.10, outputPerMillion: 10.00),
+        ModelRate(model: "gpt-6.1-terra", inputPerMillion: 1.00, cachedInputPerMillion: 0.05, outputPerMillion: 5.00),
         ModelRate(model: "gpt-6.1-sol", inputPerMillion: 2.00, cachedInputPerMillion: 0.10, outputPerMillion: 10.00),
         ModelRate(model: "gpt-6-astra", inputPerMillion: 10.00, cachedInputPerMillion: 1.00, outputPerMillion: 50.00),
         ModelRate(model: "gpt-6-sol", inputPerMillion: 2.00, cachedInputPerMillion: 0.20, outputPerMillion: 10.00),
         ModelRate(model: "gpt-6-luna", inputPerMillion: 0.10, cachedInputPerMillion: 0.01, outputPerMillion: 0.50),
-        ModelRate(model: "gpt-5.6-sol", inputPerMillion: 4.00, cachedInputPerMillion: 0.40, outputPerMillion: 20.00),
+        ModelRate(model: "gpt-5.6-sol", inputPerMillion: 5.00, cachedInputPerMillion: 0.50, outputPerMillion: 30.00),
         ModelRate(model: "gpt-5.6-terra", inputPerMillion: 2.00, cachedInputPerMillion: 0.20, outputPerMillion: 12.00),
         ModelRate(model: "gpt-5.6-luna", inputPerMillion: 0.20, cachedInputPerMillion: 0.02, outputPerMillion: 1.20),
         ModelRate(model: "gpt-5.5", inputPerMillion: 5.00, cachedInputPerMillion: 0.50, outputPerMillion: 30.00),
@@ -2899,16 +2988,35 @@ final class UsageStore: ObservableObject {
         ModelRate(model: "gpt-5.3-codex", inputPerMillion: 1.75, cachedInputPerMillion: 0.175, outputPerMillion: 14.00)
     ]
 
-    static let defaultRateProfileName = "OpenAI API standard short-context rates"
+    static let longContextThreshold = 272_000
+    static let defaultLongContextRates: [ModelRate] = [
+        ModelRate(model: "gpt-6.3-astra", inputPerMillion: 16.00, cachedInputPerMillion: 0.80, outputPerMillion: 60.00),
+        ModelRate(model: "gpt-6.2-sol", inputPerMillion: 4.00, cachedInputPerMillion: 0.20, outputPerMillion: 15.00),
+        ModelRate(model: "gpt-6.1-terra", inputPerMillion: 2.00, cachedInputPerMillion: 0.10, outputPerMillion: 7.50),
+        ModelRate(model: "gpt-6-luna", inputPerMillion: 0.20, cachedInputPerMillion: 0.02, outputPerMillion: 0.75),
+        ModelRate(model: "gpt-6.2-astra", inputPerMillion: 16.00, cachedInputPerMillion: 0.80, outputPerMillion: 60.00),
+        ModelRate(model: "gpt-6-astra", inputPerMillion: 20.00, cachedInputPerMillion: 2.00, outputPerMillion: 75.00),
+        ModelRate(model: "gpt-6.1-sol", inputPerMillion: 4.00, cachedInputPerMillion: 0.20, outputPerMillion: 15.00),
+        ModelRate(model: "gpt-6-sol", inputPerMillion: 4.00, cachedInputPerMillion: 0.40, outputPerMillion: 15.00),
+        ModelRate(model: "gpt-5.6-sol", inputPerMillion: 10.00, cachedInputPerMillion: 1.00, outputPerMillion: 45.00),
+        ModelRate(model: "gpt-5.6-terra", inputPerMillion: 4.00, cachedInputPerMillion: 0.40, outputPerMillion: 18.00),
+        ModelRate(model: "gpt-5.6-luna", inputPerMillion: 0.40, cachedInputPerMillion: 0.04, outputPerMillion: 1.80),
+        ModelRate(model: "gpt-5.5", inputPerMillion: 10.00, cachedInputPerMillion: 1.00, outputPerMillion: 45.00),
+        ModelRate(model: "gpt-5.5-pro", inputPerMillion: 60.00, cachedInputPerMillion: 0.00, outputPerMillion: 270.00),
+        ModelRate(model: "gpt-5.4", inputPerMillion: 5.00, cachedInputPerMillion: 0.50, outputPerMillion: 22.50),
+        ModelRate(model: "gpt-5.4-pro", inputPerMillion: 60.00, cachedInputPerMillion: 0.00, outputPerMillion: 270.00)
+    ]
+
+    static let defaultRateProfileName = "OpenAI API Standard rates"
     static let defaultRateSourceName = "OpenAI API pricing"
     static let defaultRateSourceURL = URL(string: "https://developers.openai.com/api/docs/pricing")!
-    static let defaultRateVerifiedDate = "2026-10-14"
-    static let defaultRateLimitations = "API-equivalent estimate, not a subscription bill. Estimates exclude cache writes and tool-call charges; total-only rows use the input rate. Requests over 272K input tokens, processing modes, and regional pricing can differ."
+    static let defaultRateVerifiedDate = "2026-12-14"
+    static let defaultRateLimitations = "API estimates exclude cache writes, tools, regional and processing adjustments. Long rates apply to identified requests above 272K input tokens. Custom rates stay flat. Total-only rows use the input rate."
     static let defaultRateSourceSummary = "\(defaultRateProfileName), verified \(defaultRateVerifiedDate)"
     static let defaultRateSourceDetail = "\(defaultRateSourceName) / \(defaultRateVerifiedDate)"
 
     @inline(never)
-    private static func migratedRates(_ savedRates: [ModelRate], fromVersion savedVersion: Int) -> [ModelRate] {
+    private static func migratedRates(_ savedRates: [ModelRate], fromVersion savedVersion: Int, cached: PricingCatalog?, overrides: Set<String>) -> [ModelRate] {
         var migrated = savedRates
         if savedVersion < 2 {
             for defaultRate in defaultRates {
@@ -2943,6 +3051,15 @@ final class UsageStore: ObservableObject {
             let newModels = Set(["gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna"])
             let additions = defaultRates.filter { newModels.contains($0.model) }
             migrated = PricingCatalog.mergedRates(current: migrated, previous: [], incoming: additions)
+            migrated = catalogOrderedRates(migrated)
+        }
+        if savedVersion < 6 {
+            let updated: Set<String> = ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-5.6-sol"]
+            let oldSol = ModelRate(model: "gpt-5.6-sol", inputPerMillion: 4, cachedInputPerMillion: 0.40, outputPerMillion: 20)
+            migrated = PricingCatalog.mergedRates(
+                current: migrated, previous: (cached?.rates ?? []) + [oldSol],
+                incoming: defaultRates.filter { updated.contains($0.model) }, overrides: overrides
+            )
             migrated = catalogOrderedRates(migrated)
         }
         return sanitizedRates(migrated)
@@ -3076,11 +3193,11 @@ final class UsageStore: ObservableObject {
     private static let codexHomePathKey = "codexHomePath.v1"
     private static let modelRatesKey = "modelRates.v1"
     private static let modelRateCatalogVersionKey = "modelRateCatalogVersion.v1"
-    private static let defaultRateCatalogVersion = 5
+    private static let defaultRateCatalogVersion = 6
     private static let normalizedBuiltInModels = defaultRates
         .map { normalizedModelIdentifier($0.model) }
         .sorted { $0.count > $1.count }
-    nonisolated private static let parseCacheVersion = 8
+    nonisolated private static let parseCacheVersion = 9
 
     private static let byteCountFormatter: ByteCountFormatter = {
         let formatter = ByteCountFormatter()

@@ -80,8 +80,9 @@ struct RootView: View {
 
     @ViewState private var showingSettings = false
     @ViewState private var selectedSettingsPage: SettingsPage = .general
-    @ViewState private var selectedBreakdown: BreakdownKind = .projects
+    @ViewState private var selectedBreakdown: BreakdownKind = .models
     @ViewState private var confirmingClearCache = false
+    @ViewState private var showingLongRates = false
     @ViewState private var rateDraft: [ModelRate] = []
     @ViewState private var rateDraftBaseline: [ModelRate] = []
     @ViewState private var dashboardPage: DashboardPage = .overview
@@ -166,9 +167,11 @@ struct RootView: View {
                         case .overview:
                             summaryHero
                             Divider()
-                            limits.padding(.vertical, 16)
+                            limits.padding(.vertical, 12)
                             Divider()
-                            TrendPanel(rows: store.dailyRows, metric: Binding(get: {
+                            TrendPanel(rows: store.dateWindow == .today ? store.hourlyRows : store.dailyRows,
+                                       title: store.dateWindow == .today ? "Hourly usage" : (store.usesMonthlyBuckets ? "Monthly usage" : "Daily usage"),
+                                       metric: Binding(get: {
                                 appSettings.trendMetric
                             }, set: { appSettings.setTrendMetric($0) }))
                             Divider()
@@ -196,9 +199,9 @@ struct RootView: View {
                     .foregroundStyle(store.isRefreshing ? AppColor.secondaryText : AppColor.green)
                 Text(store.isRefreshing ? "Refreshing" : "Updated \(store.lastRefreshText)")
                 Spacer()
-                Text("\(store.summary.sessionCount) chats")
+                Text(store.summary.sessionCount == 1 ? "1 chat" : "\(store.summary.sessionCount) chats")
                 Text("\u{00B7}")
-                Text("\(store.summary.eventCount) events")
+                Text(store.summary.eventCount == 1 ? "1 event" : "\(store.summary.eventCount) events")
             }
             .font(.system(size: 11))
             .foregroundStyle(AppColor.secondaryText)
@@ -251,7 +254,7 @@ struct RootView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(showingSettings ? "Settings" : "Codex Usage")
                     .font(.system(size: 17, weight: .semibold))
-                Text(showingSettings ? selectedSettingsPage.detail : "Tokens & API cost")
+                Text(showingSettings ? selectedSettingsPage.detail : modelSummary)
                     .font(.system(size: 11))
                     .foregroundStyle(AppColor.secondaryText)
                     .lineLimit(1)
@@ -273,18 +276,27 @@ struct RootView: View {
             }
         }
         .padding(.horizontal, 22)
-        .padding(.vertical, 14)
+        .padding(.vertical, 12)
     }
 
 
+    private var modelSummary: String {
+        guard !store.isLoadingSelectedWindow, let model = store.modelRows.first, store.summary.tokens.total > 0 else {
+            return "Tokens & API cost"
+        }
+        let share = Double(model.tokens.total) / Double(store.summary.tokens.total)
+        return "\(model.label)  \u{00B7}  \(share.formatted(.percent.precision(.fractionLength(0)))) of tokens"
+    }
+
     private var summaryHero: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 24) {
                 PrimaryFigure(
                     title: "Total tokens",
                     value: UsageStore.compactNumber(store.summary.tokens.total),
                     caption: store.historyCaption
                 )
+                .help("\(store.summary.tokens.total.formatted()) tokens")
                 PrimaryFigure(
                     title: "Estimated cost",
                     value: UsageStore.currency(store.summary.cost),
@@ -307,7 +319,7 @@ struct RootView: View {
                 .help("Previous period: \(UsageStore.compactNumber(store.comparison.previousTokens)) tokens, \(UsageStore.currency(store.comparison.previousCost))")
             }
         }
-        .padding(.vertical, 20)
+        .padding(.vertical, 12)
     }
 
     private var filters: some View {
@@ -359,7 +371,7 @@ struct RootView: View {
             }
         }
         .padding(.horizontal, 22)
-        .padding(.vertical, 14)
+        .padding(.vertical, 12)
     }
 
     private var usageComposition: some View {
@@ -400,7 +412,16 @@ struct RootView: View {
         let resetDisplay = store.resetCreditDisplay(now: now)
 
         return VStack(alignment: .leading, spacing: 10) {
-            SectionTitle("Account allowance")
+            HStack {
+                SectionTitle("Account allowance")
+                if let seen = snapshot?.seenAt {
+                    Text(seen.formatted(.relative(presentation: .named)))
+                        .font(.system(size: 11))
+                        .foregroundStyle(AppColor.tertiaryText)
+                        .fixedSize()
+                        .help("Usage snapshot: \(seen.formatted())")
+                }
+            }
             VStack(spacing: 12) {
                 if windows.isEmpty {
                     LimitTile(
@@ -425,7 +446,8 @@ struct RootView: View {
                             detail: display.detail,
                             color: display.isExpired
                                 ? AppColor.tertiaryText
-                                : (limit.kind.usesCalendarColor ? AppColor.green : AppColor.accent)
+                                : (limit.kind.usesCalendarColor ? AppColor.green : AppColor.accent),
+                            remaining: display.isExpired || !limit.usedPercent.isFinite ? nil : max(0, min(1, 1 - limit.usedPercent / 100))
                         )
                     }
                 }
@@ -526,8 +548,7 @@ struct RootView: View {
                         ForEach(rows) { row in
                             if let mode = selectedBreakdown.scopeMode {
                                 Button {
-                                    store.setScopeMode(mode)
-                                    store.setSelectedScope(row.id)
+                                    store.setScopeMode(mode, id: row.id)
                                     dashboardPage = .overview
                                 } label: {
                                     BreakdownRowView(row: row, symbol: selectedBreakdown.symbol)
@@ -1025,7 +1046,14 @@ struct RootView: View {
         Panel {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    SectionTitle("Rates")
+                    Picker("Context", selection: $showingLongRates) {
+                        Text("Base").tag(false)
+                        Text("Long").tag(true)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(width: 150)
+                    .accessibilityLabel("Pricing tier")
                     Spacer()
                     Text("USD per 1M tokens")
                         .font(.system(size: 11, weight: .medium))
@@ -1038,6 +1066,7 @@ struct RootView: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .disabled(showingLongRates)
                     .help("Add custom model rate")
                     .accessibilityLabel("Add custom model rate")
                 }
@@ -1083,6 +1112,7 @@ struct RootView: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .disabled(showingLongRates)
                     .help("Restore official standard rates")
                     .accessibilityLabel("Restore official standard rates")
                 }
@@ -1146,6 +1176,7 @@ struct RootView: View {
                         Spacer()
 
                         Button {
+                            showingLongRates = false
                             rateDraft = store.ratesByAddingMissingRows(to: rateDraft)
                         } label: {
                             Label("Add", systemImage: "plus")
@@ -1168,36 +1199,42 @@ struct RootView: View {
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(AppColor.secondaryText)
 
-                    ForEach(rateDraft.indices, id: \.self) { index in
-                        let modelName = rateDraft[index].model.isEmpty ? "rate row \(index + 1)" : rateDraft[index].model
-                        HStack(spacing: 8) {
-                            RateModelField(
-                                value: $rateDraft[index].model,
-                                accessibilityLabel: "Model name for rate row \(index + 1)"
-                            )
-                            RateField(
-                                value: $rateDraft[index].inputPerMillion,
-                                accessibilityLabel: "Input rate for \(modelName)"
-                            )
-                            RateField(
-                                value: $rateDraft[index].cachedInputPerMillion,
-                                accessibilityLabel: "Cached input rate for \(modelName)"
-                            )
-                            RateField(
-                                value: $rateDraft[index].outputPerMillion,
-                                accessibilityLabel: "Output rate for \(modelName)"
-                            )
-                            Button {
-                                rateDraft.remove(at: index)
-                            } label: {
-                                Image(systemName: "trash")
-                                    .font(.system(size: 11, weight: .bold))
-                                    .frame(width: 20, height: 20)
+                    if showingLongRates {
+                        ForEach(store.officialLongRates) { rate in
+                            PublishedRateRow(rate: rate)
+                        }
+                    } else {
+                        ForEach(rateDraft.indices, id: \.self) { index in
+                            let modelName = rateDraft[index].model.isEmpty ? "rate row \(index + 1)" : rateDraft[index].model
+                            HStack(spacing: 8) {
+                                RateModelField(
+                                    value: $rateDraft[index].model,
+                                    accessibilityLabel: "Model name for rate row \(index + 1)"
+                                )
+                                RateField(
+                                    value: $rateDraft[index].inputPerMillion,
+                                    accessibilityLabel: "Input rate for \(modelName)"
+                                )
+                                RateField(
+                                    value: $rateDraft[index].cachedInputPerMillion,
+                                    accessibilityLabel: "Cached input rate for \(modelName)"
+                                )
+                                RateField(
+                                    value: $rateDraft[index].outputPerMillion,
+                                    accessibilityLabel: "Output rate for \(modelName)"
+                                )
+                                Button {
+                                    rateDraft.remove(at: index)
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .frame(width: 20, height: 20)
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(AppColor.tertiaryText)
+                                .help("Remove model rate")
+                                .accessibilityLabel("Remove rate for \(modelName)")
                             }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(AppColor.tertiaryText)
-                            .help("Remove model rate")
-                            .accessibilityLabel("Remove rate for \(modelName)")
                         }
                     }
                 }
@@ -1206,13 +1243,14 @@ struct RootView: View {
                 .clipShape(RoundedRectangle(cornerRadius: AppStyle.radius, style: .continuous))
 
                 HStack {
-                    Text(hasUnsavedRateChanges ? "Unsaved rate changes" : store.loadMessage)
+                    Text(rateStatus)
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(hasUnsavedRateChanges ? AppColor.gold : AppColor.secondaryText)
                         .lineLimit(1)
                     Spacer()
                     Button("Revert") {
-                        rateDraft = rateDraftBaseline
+                        rateDraft = store.rates
+                        rateDraftBaseline = store.rates
                     }
                     .disabled(!hasUnsavedRateChanges)
                     Button("Apply") {
@@ -1220,7 +1258,7 @@ struct RootView: View {
                         rateDraft = store.rates
                         rateDraftBaseline = store.rates
                     }
-                    .disabled(!hasUnsavedRateChanges)
+                    .disabled(!hasUnsavedRateChanges || rateDraftBaseline != store.rates || showingLongRates)
                     .keyboardShortcut(.defaultAction)
                 }
                 .buttonStyle(.bordered)
@@ -1278,8 +1316,15 @@ struct RootView: View {
             rateDraft = store.rates
             rateDraftBaseline = store.rates
         }
+        showingLongRates = false
         selectedSettingsPage = page
         showingSettings = true
+    }
+
+    private var rateStatus: String {
+        if rateDraftBaseline != store.rates { return "Rates updated. Revert to reload." }
+        if showingLongRates { return "Published rates above 272K input tokens" }
+        return hasUnsavedRateChanges ? "Unsaved rate changes" : store.loadMessage
     }
 
     private var hasUnsavedRateChanges: Bool {
@@ -1296,6 +1341,29 @@ struct RootView: View {
         rateDraft = store.rates
         rateDraftBaseline = store.rates
         onClose()
+    }
+}
+
+private struct PublishedRateRow: View {
+    let rate: ModelRate
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(rate.model)
+                .lineLimit(1)
+                .frame(minWidth: 144, maxWidth: .infinity, alignment: .leading)
+            price(rate.inputPerMillion)
+            price(rate.cachedInputPerMillion)
+            price(rate.outputPerMillion)
+            Image(systemName: "lock").frame(width: 20).foregroundStyle(AppColor.tertiaryText)
+        }
+        .font(.system(size: 12, weight: .medium, design: .monospaced))
+        .frame(height: 24)
+    }
+
+    private func price(_ value: Double) -> some View {
+        Text(value == 0 ? "N/A" : String(format: "%.3f", value))
+            .frame(width: 72, alignment: .trailing)
     }
 }
 
@@ -1508,7 +1576,14 @@ private struct PrimaryFigure: View {
 
 private struct TrendPanel: View {
     let rows: [DailyUsageRow]
+    let title: String
     @Binding var metric: TrendMetric
+    @ViewState private var hoveredID: String?
+
+    private var hoverSummary: String? {
+        guard let hoveredID, let row = rows.first(where: { $0.id == hoveredID }) else { return nil }
+        return "\(row.label)  \u{00B7}  \(row.tokens.total.formatted()) tokens  \u{00B7}  \(UsageStore.currency(row.cost))"
+    }
 
     private var axisPositions: [Double] {
         guard rows.count > 7 else { return rows.indices.map(Double.init) }
@@ -1523,7 +1598,13 @@ private struct TrendPanel: View {
         Panel {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
-                    SectionTitle("Daily usage")
+                    Text(hoverSummary ?? title)
+                        .font(.system(size: hoveredID == nil ? 13 : 12, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(hoveredID == nil ? AppColor.secondaryText : AppColor.primaryText)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     Picker("Trend metric", selection: $metric) {
                         ForEach(TrendMetric.allCases) { value in
                             Text(value.displayTitle).tag(value)
@@ -1535,7 +1616,7 @@ private struct TrendPanel: View {
                     .accessibilityLabel("Trend metric")
                 }
                 if rows.isEmpty {
-                    EmptyState(text: "No daily activity for this filter")
+                    EmptyState(text: "No activity for this filter")
                 } else {
                     Chart(Array(rows.enumerated()), id: \.element.id) { item in
                         let row = item.element
@@ -1547,6 +1628,7 @@ private struct TrendPanel: View {
                             yEnd: .value(metric == .tokens ? "Tokens" : "USD", value(for: row))
                         )
                         .foregroundStyle(metric == .tokens ? AppColor.accent : AppColor.blue)
+                        .opacity(hoveredID == nil || hoveredID == row.id ? 1 : 0.42)
                         .cornerRadius(2)
                         .accessibilityLabel(row.label)
                         .accessibilityValue(metric == .tokens
@@ -1577,6 +1659,24 @@ private struct TrendPanel: View {
                             }
                         }
                     }
+                    .chartOverlay { proxy in
+                        GeometryReader { geometry in
+                            Rectangle().fill(.clear).contentShape(Rectangle())
+                                .onContinuousHover { phase in
+                                    guard case let .active(location) = phase else { hoveredID = nil; return }
+                                    let plot = geometry[proxy.plotAreaFrame]
+                                    guard plot.contains(location),
+                                          let x = proxy.value(atX: location.x - plot.minX, as: Double.self),
+                                          let index = Int(exactly: x.rounded()), rows.indices.contains(index) else {
+                                        hoveredID = nil
+                                        return
+                                    }
+                                    hoveredID = rows[index].id
+                                }
+                        }
+                    }
+                    .onChange(of: title) { _ in hoveredID = nil }
+                    .onChange(of: rows.count) { _ in hoveredID = nil }
                     .frame(height: 112)
                 }
             }
@@ -1590,6 +1690,7 @@ private struct LimitTile: View {
     let value: String
     let detail: String
     let color: Color
+    var remaining: Double? = nil
 
     var body: some View {
         HStack(spacing: 10) {
@@ -1606,6 +1707,13 @@ private struct LimitTile: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
                 .layoutPriority(1)
+            if let remaining {
+                ProgressView(value: remaining)
+                    .progressViewStyle(.linear)
+                    .tint(remaining < 0.15 ? AppColor.gold : color)
+                    .frame(maxWidth: 140)
+                    .accessibilityHidden(true)
+            }
             Spacer(minLength: 8)
             Text(detail)
                 .font(.system(size: 11))

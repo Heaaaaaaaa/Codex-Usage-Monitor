@@ -15,7 +15,7 @@ Do not attach raw Codex logs, the contents of `~/.codex`, authentication files, 
 
 ## Cost Questions
 
-Displayed USD values are estimates based on editable per-model API rates. They are not subscription balances or invoices and may not include cache writes, tool calls, long-context multipliers, processing modes, regional pricing, or other account-specific charges.
+Displayed USD values are estimates based on editable per-model API rates. They are not subscription balances or invoices and may not include cache writes, tool calls, processing modes, regional pricing, or other account-specific charges. Long-context pricing needs a matching published tier and an individual request with more than 272,000 input tokens. Custom rates apply at every context length.
 
 ## Security Issues
 

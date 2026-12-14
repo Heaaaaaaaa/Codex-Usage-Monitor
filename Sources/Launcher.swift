@@ -38,12 +38,14 @@ final class Launcher: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSP
         }
         appSettings.$menuBarDisplayMode
             .dropFirst()
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 self?.updateStatusTitle()
             }
             .store(in: &cancellables)
         appSettings.$tokenBudgetLimit
             .dropFirst()
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 self?.updateStatusTitle()
                 self?.evaluateBudgetNotification()
@@ -51,6 +53,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSP
             .store(in: &cancellables)
         appSettings.$costBudgetLimit
             .dropFirst()
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 self?.updateStatusTitle()
                 self?.evaluateBudgetNotification()
@@ -58,6 +61,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSP
             .store(in: &cancellables)
         appSettings.$budgetNotificationsEnabled
             .dropFirst()
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] enabled in
                 if enabled {
                     self?.budgetNotifier.requestAuthorizationIfNeeded()
@@ -67,6 +71,7 @@ final class Launcher: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSP
             .store(in: &cancellables)
         appSettings.$autoRefreshInterval
             .dropFirst()
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 self?.scheduleRefreshTimer()
                 self?.restartLogWatcher()

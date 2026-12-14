@@ -703,7 +703,8 @@ final class AppSettings: ObservableObject {
         guard fraction.isFinite else {
             return "0%"
         }
-        return "\(max(0, Int((fraction * 100).rounded())))%"
+        guard fraction < 10_000 else { return "999,999%+" }
+        return "\(Int((max(0, fraction) * 100).rounded()))%"
     }
 
     private static let showWindowOnLaunchKey = "showWindowOnLaunch.v1"

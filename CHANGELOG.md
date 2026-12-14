@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0 - 2026-12-14
+
+- Bundle GPT-6.3 Astra, GPT-6.2 Astra and Sol, and GPT-6.1 Terra. Update GPT-5.6 Sol and read both Standard pricing table layouts by column name.
+- Price identified requests above 272K input tokens at published long-context rates. Preserve custom prices and prefer the model from the matching request record.
+- Show hourly activity today, monthly labels for long histories, interactive chart values, allowance freshness and both pricing tiers.
+- Reduce filter and log scanning overhead, refresh menu settings immediately and guard against malformed values.
+
 ## 0.5.5 - 2026-10-20
 
 - Fix Launch at login being disabled when macOS reports an unregistered service as Not Found, even with the app already installed in Applications. Allow registration to be retried instead of claiming the app needs to be moved.

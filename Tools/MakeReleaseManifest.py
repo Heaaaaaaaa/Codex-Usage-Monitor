@@ -181,9 +181,9 @@ def swift_string_constant(source: str, name: str) -> str:
     return match.group(1)
 
 
-def default_rates(source: str) -> list[dict]:
+def default_rates(source: str, name: str = "defaultRates") -> list[dict]:
     catalog = re.search(
-        r'^    static let defaultRates: \[ModelRate\] = \[\n(?P<body>.*?)^    \]$',
+        rf'^    static let {name}: \[ModelRate\] = \[\n(?P<body>.*?)^    \]$',
         source,
         flags=re.MULTILINE | re.DOTALL,
     )
@@ -218,6 +218,8 @@ def pricing_metadata(repo: Path) -> dict:
         "limitations": swift_string_constant(source, "defaultRateLimitations"),
         "unit": "USD per 1M tokens",
         "rates": default_rates(source),
+        "longContextRates": default_rates(source, "defaultLongContextRates"),
+        "longContextAboveInputTokens": 272000,
     }
 
 

@@ -32,6 +32,7 @@ struct RenderDesignPreview {
         }
         let scenes: [(String, ColorScheme, Double, DashboardPage, SettingsPage?)] = [
             ("overview-dark", .dark, 720, .overview, nil),
+            ("overview-today", .dark, 720, .overview, nil),
             ("overview-light", .light, 720, .overview, nil),
             ("overview-30-days", .dark, 720, .overview, nil),
             ("overview-lifetime", .dark, 720, .overview, nil),
@@ -45,7 +46,12 @@ struct RenderDesignPreview {
             ("diagnostics", .dark, 720, .overview, .diagnostics)
         ]
         for (name, scheme, height, page, settings) in scenes {
-            store.dateWindow = name == "overview-lifetime" ? .lifetime : (name == "overview-30-days" ? .thirtyDays : .sevenDays)
+            switch name {
+            case "overview-lifetime": store.dateWindow = .lifetime
+            case "overview-30-days": store.dateWindow = .thirtyDays
+            case "overview-today": store.dateWindow = .today
+            default: store.dateWindow = .sevenDays
+            }
             store.recompute()
             let root = RootView(store: store, appSettings: AppSettings(preferences: preferences), onClose: {}, onQuit: {}, initialPage: page, initialSettingsPage: settings)
                 .environment(\.colorScheme, scheme)

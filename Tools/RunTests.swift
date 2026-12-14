@@ -1064,17 +1064,17 @@ private func testRateDraftsStayTransactionalUntilApplied() throws {
 
 @MainActor
 private func testDefaultRateSourceAndReset() throws {
-    try require(UsageStore.defaultRateSourceSummary.contains("OpenAI API standard short-context rates"), "default rate source profile")
-    try require(UsageStore.defaultRateSourceSummary.contains("2026-10-14"), "default rate source date")
+    try require(UsageStore.defaultRateSourceSummary.contains("OpenAI API Standard rates"), "default rate source profile")
+    try require(UsageStore.defaultRateSourceSummary.contains("2026-12-14"), "default rate source date")
     try requireEqual(UsageStore.defaultRateSourceURL.absoluteString, "https://developers.openai.com/api/docs/pricing", "default rate source URL")
     try require(UsageStore.defaultRateLimitations.contains("cache writes"), "default rate limitations disclose missing cache writes")
-    try require(UsageStore.defaultRateLimitations.contains("Requests over 272K"), "default rate limitations disclose long-context multiplier")
-    try require(UsageStore.defaultRateLimitations.contains("total-only rows use the input rate"), "default rate limitations disclose total-only estimate basis")
-    try requireEqual(UsageStore.defaultRates.first?.model, "gpt-6.1-sol", "latest default model is first")
-    try requireApprox(UsageStore.defaultRates.first?.inputPerMillion ?? -1, 2.0, "GPT-6.1 input rate")
-    try requireApprox(UsageStore.defaultRates.first?.cachedInputPerMillion ?? -1, 0.1, "GPT-6.1 cached rate")
-    try requireApprox(UsageStore.defaultRates.first?.outputPerMillion ?? -1, 10.0, "GPT-6.1 output rate")
-    try requireApprox(UsageStore.defaultRates.first { $0.model == "gpt-5.6-sol" }?.inputPerMillion ?? -1, 4.0, "GPT-5.6 Sol input rate")
+    try require(UsageStore.defaultRateLimitations.contains("above 272K"), "default rate limitations disclose long-context multiplier")
+    try require(UsageStore.defaultRateLimitations.contains("Total-only rows use the input rate"), "default rate limitations disclose total-only estimate basis")
+    try requireEqual(UsageStore.defaultRates.first?.model, "gpt-6.3-astra", "latest default model is first")
+    try requireApprox(UsageStore.defaultRates.first?.inputPerMillion ?? -1, 8.0, "GPT-6.3 input rate")
+    try requireApprox(UsageStore.defaultRates.first?.cachedInputPerMillion ?? -1, 0.4, "GPT-6.3 cached rate")
+    try requireApprox(UsageStore.defaultRates.first?.outputPerMillion ?? -1, 40.0, "GPT-6.3 output rate")
+    try requireApprox(UsageStore.defaultRates.first { $0.model == "gpt-5.6-sol" }?.inputPerMillion ?? -1, 5.0, "GPT-5.6 Sol input rate")
     try requireApprox(UsageStore.defaultRates.first { $0.model == "gpt-5.6-terra" }?.outputPerMillion ?? -1, 12.0, "GPT-5.6 Terra output rate")
     try requireApprox(UsageStore.defaultRates.first { $0.model == "gpt-5.6-luna" }?.cachedInputPerMillion ?? -1, 0.02, "GPT-5.6 Luna cached rate")
     try requireApprox(UsageStore.defaultRates.first { $0.model == "gpt-5.5-pro" }?.cachedInputPerMillion ?? -1, 0, "Pro cached rate remains unconfigured")
@@ -1104,13 +1104,13 @@ private func testDefaultRateCatalogMigration() throws {
     preferences.set(try JSONEncoder().encode(legacyRates), forKey: "modelRates.v1")
 
     let migrated = UsageStore(preferences: preferences)
-    try requireEqual(preferences.integer(forKey: "modelRateCatalogVersion.v1"), 5, "rate catalog migration version")
+    try requireEqual(preferences.integer(forKey: "modelRateCatalogVersion.v1"), 6, "rate catalog migration version")
     try requireEqual(migrated.rates.count, UsageStore.defaultRates.count + 1, "migration merges missing defaults once")
-    try requireEqual(migrated.rates.first?.model, "gpt-6.1-sol", "migration uses current catalog order")
+    try requireEqual(migrated.rates.first?.model, "gpt-6.3-astra", "migration uses current catalog order")
     try requireEqual(migrated.rates.last?.model, "custom-model", "migration keeps custom rows after built-ins")
     try requireApprox(migrated.rates.first { $0.model == "gpt-5.5" }?.inputPerMillion ?? -1, 7.0, "migration preserves edited rows")
     try requireApprox(migrated.rates.first { $0.model == "gpt-5.5-pro" }?.cachedInputPerMillion ?? -1, 0, "migration corrects untouched legacy Pro row")
-    try requireApprox(migrated.rates.first { $0.model == "gpt-5.6-sol" }?.inputPerMillion ?? -1, 4.0, "migration replaces GPT-5.6 placeholder")
+    try requireApprox(migrated.rates.first { $0.model == "gpt-5.6-sol" }?.inputPerMillion ?? -1, 5.0, "migration replaces GPT-5.6 placeholder")
     try require(migrated.rates.contains { $0.model == "gpt-6-astra" }, "migration adds GPT-6 Astra")
     try require(migrated.rates.contains { $0.model == "gpt-5.6-terra" }, "migration adds GPT-5.6 Terra")
     try require(migrated.rates.contains { $0.model == "gpt-5.6-luna" }, "migration adds GPT-5.6 Luna")
@@ -1133,8 +1133,8 @@ private func testDefaultRateCatalogMigration() throws {
     versionTwoPreferences.set(try JSONEncoder().encode(versionTwoRates), forKey: "modelRates.v1")
     versionTwoPreferences.set(2, forKey: "modelRateCatalogVersion.v1")
     let reordered = UsageStore(preferences: versionTwoPreferences)
-    try requireEqual(versionTwoPreferences.integer(forKey: "modelRateCatalogVersion.v1"), 5, "version two rates advance to current catalog")
-    try requireEqual(reordered.rates.first?.model, "gpt-6.1-sol", "current catalog reorders built-in rows")
+    try requireEqual(versionTwoPreferences.integer(forKey: "modelRateCatalogVersion.v1"), 6, "version two rates advance to current catalog")
+    try requireEqual(reordered.rates.first?.model, "gpt-6.3-astra", "current catalog reorders built-in rows")
     try requireEqual(reordered.rates.last?.model, "custom-first", "version four preserves custom row ordering")
     try require(!reordered.rates.contains { $0.model == "gpt-5.6-luna" }, "version four does not resurrect removed rows")
 
@@ -1148,7 +1148,7 @@ private func testDefaultRateCatalogMigration() throws {
     versionThreePreferences.set(try JSONEncoder().encode(versionThreeRates), forKey: "modelRates.v1")
     versionThreePreferences.set(3, forKey: "modelRateCatalogVersion.v1")
     let repriced = UsageStore(preferences: versionThreePreferences)
-    try requireEqual(repriced.rates.first?.model, "gpt-6.1-sol", "migration inserts latest model first")
+    try requireEqual(repriced.rates.first?.model, "gpt-6.3-astra", "migration inserts latest model first")
     try requireApprox(repriced.rates.first { $0.model == "gpt-5.6-sol" }?.inputPerMillion ?? -1, 9.0, "version four preserves edited Sol rate")
     try requireApprox(repriced.rates.first { $0.model == "gpt-5.6-terra" }?.inputPerMillion ?? -1, 2.0, "version four refreshes untouched Terra rate")
     try requireApprox(repriced.rates.first { $0.model == "gpt-5.6-luna" }?.outputPerMillion ?? -1, 1.2, "version four refreshes untouched Luna rate")
@@ -2644,8 +2644,9 @@ private func testCompactionRecordsWithoutDoubleCountingSnapshots() throws {
     let root = try makeTemporaryCodexHome()
     defer { try? FileManager.default.removeItem(at: root) }
     let usage = tokenUsage(input: 100, cached: 80, output: 20, reasoning: 5, total: 120)
+    let sameInstant = isoString(daysAgo: 0, secondsOffset: 3)
     func request(_ id: String, _ offset: Double) -> [String: Any] {
-        ["type": "token_usage_record", "timestamp": isoString(daysAgo: 0, secondsOffset: offset), "payload": ["response_id": id, "usage": usage, "model": "gpt-5.5"]]
+        ["type": "token_usage_record", "timestamp": offset == 3 ? sameInstant : isoString(daysAgo: 0, secondsOffset: offset), "payload": ["response_id": id, "usage": usage, "model": "gpt-5.5"]]
     }
     func marker(_ id: String) -> [String: Any] { ["type": "compacted", "payload": ["compaction_response_id": id]] }
     try writeJSONL(root.appendingPathComponent("sessions/compactions.jsonl"), [
@@ -2655,14 +2656,15 @@ private func testCompactionRecordsWithoutDoubleCountingSnapshots() throws {
         marker("normal"),
         request("remote-compaction", 2), marker("remote-compaction"), marker("remote-compaction"),
         marker("out-of-order"), request("out-of-order", 3), request("out-of-order", 4),
+        request("same-instant", 3), marker("same-instant"),
         request("unmatched-normal-record", 5)
     ])
     let store = UsageStore(codexHome: root, preferences: isolatedPreferences(), cacheURL: root.appendingPathComponent("cache"))
     store.loadFromDiskSynchronously()
-    try requireEqual(store.summary.eventCount, 3, "normal request and two unique compactions only")
-    try requireEqual(store.summary.tokens.total, 360, "new records do not double mirrored snapshots")
+    try requireEqual(store.summary.eventCount, 4, "distinct response IDs count even with identical timestamps and usage")
+    try requireEqual(store.summary.tokens.total, 480, "new records do not double mirrored snapshots")
     store.loadFromDiskSynchronously()
-    try requireEqual(store.summary.tokens.total, 360, "response identities survive cached scans")
+    try requireEqual(store.summary.tokens.total, 480, "response identities survive cached scans")
 }
 
 @MainActor
@@ -2681,7 +2683,77 @@ private func testLifetimeTrendIncludesAllAvailableHistory() throws {
     try requireEqual(store.dailyRows.reduce(0) { $0 + $1.tokens.total }, store.summary.tokens.total, "monthly buckets retain all historical usage")
 }
 
+@MainActor
+private func testAstraRequestAndLongContext() throws {
+    let root = try makeTemporaryCodexHome()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let usage = tokenUsage(input: 300_000, cached: 200_000, output: 1_000, reasoning: 500, total: 301_000)
+    let timestamp = isoString(daysAgo: 0, secondsOffset: 0)
+    let model = "openai/gpt-6.3-astra-2026-12-14"
+    try writeJSONL(root.appendingPathComponent("sessions/astra.jsonl"), [
+        ["type": "session_meta", "session_id": "thread", "model": "gpt-5.5"],
+        ["type": "token_usage_record", "timestamp": timestamp,
+         "payload": ["response_id": "unique", "model": model, "usage": usage, "thread_token_usage": usage]],
+        tokenEvent(timestamp: timestamp, info: ["last_token_usage": usage, "total_token_usage": usage]),
+        tokenEvent(timestamp: timestamp, info: ["last_token_usage": usage, "total_token_usage": usage])
+    ])
+    let store = UsageStore(codexHome: root, preferences: isolatedPreferences(), cacheURL: root.appendingPathComponent("cache"))
+    store.dateWindow = .today
+    for _ in 0..<2 {
+        store.loadFromDiskSynchronously()
+        try requireEqual(store.summary.tokens.total, 301_000, "request, snapshot and status counted once")
+        try requireEqual(store.modelRows.first?.label, model, "actual request model wins over stale context")
+        try requireApprox(store.summary.cost, 1.82, "long rate includes cached subset, excludes duplicate reasoning")
+        try requireEqual(store.hourlyRows.reduce(0) { $0 + $1.tokens.total }, 301_000, "hourly totals reconcile")
+        try requireApprox(store.hourlyRows.reduce(0) { $0 + $1.cost }, 1.82, "hourly cost reconciles")
+    }
+    store.setScopeMode(.model, id: model)
+    try requireEqual(store.summary.eventCount, 1, "direct model selection")
+    var row = makeEntry(id: "edge", daysAgo: 0, sessionID: "s", chatTitle: "Test", projectPath: "/tmp/test",
+                        model: model, tokens: UsageTokens(input: 272_000, cachedInput: 0, output: 0, reasoningOutput: 0, total: 272_000))
+    row.isSingleRequest = true
+    store.entries = [row]
+    store.recompute()
+    try requireApprox(store.summary.cost, 2.176, "boundary uses short price")
+    var custom = UsageStore.defaultRates[0]
+    custom.inputPerMillion = 9
+    store.loadFromDiskSynchronously()
+    store.applyRates([custom])
+    try requireApprox(store.summary.cost, 1.02, "manual overrides remain flat")
+}
+
+@MainActor
+private func testAstraMigration() throws {
+    let preferences = isolatedPreferences()
+    let custom = ModelRate(model: "gpt-6.2-sol", inputPerMillion: 99, cachedInputPerMillion: 1, outputPerMillion: 8)
+    let oldSol = ModelRate(model: "gpt-5.6-sol", inputPerMillion: 4, cachedInputPerMillion: 0.4, outputPerMillion: 20)
+    preferences.set(try JSONEncoder().encode([oldSol, custom]), forKey: "modelRates.v1")
+    preferences.set(5, forKey: "modelRateCatalogVersion.v1")
+    let store = UsageStore(preferences: preferences)
+    try requireEqual(store.rates.first?.model, "gpt-6.3-astra", "upgrades include Astra offline")
+    try require(store.rates.contains(custom), "preserve user price")
+    try require(!store.rates.contains { $0.model == "gpt-5.5" }, "previously removed models stay removed")
+    try requireApprox(store.rates.first { $0.model == oldSol.model }?.inputPerMillion ?? 0, 5, "replace untouched Sol rate")
+    try requireEqual(UsageStore(preferences: preferences).rates, store.rates, "upgrade is idempotent")
+}
+
+@MainActor
 private func testPricingDocumentParser() throws {
+    let modern = """
+Prices per 1M tokens.
+### Standard pricing data
+| Model | Short context input | Short context output | Short context cached input | Short context 30m write | Short context 12h write | Long context input | Long context output | Long context cached input | Long context 30m write | Long context 12h write |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| gpt-6.3-astra | $8.00 | $40.00 | $0.40 | $10.00 | $20.00 | $16.00 | $60.00 | $0.80 | $20.00 | $40.00 |
+
+| Model | Input | Output | Cached input |
+| --- | --- | --- | --- |
+| gpt-other | $1 | $2 | $3 |
+"""
+    let parsed = try PricingCatalog.parse(modern)
+    try requireEqual(parsed.rates.first, UsageStore.defaultRates.first, "split cache write columns ignored")
+    try requireEqual(parsed.longContextRates?.first, UsageStore.defaultLongContextRates.first, "reordered long columns")
+    try require((try? PricingCatalog.parse(modern.replacingOccurrences(of: "30m write", with: "input"))) == nil, "ambiguous column names rejected")
     let catalog = try PricingCatalog.parse(pricingDocumentFixture)
     try requireEqual(catalog.rates.count, 2, "only standard rows parsed")
     try requireApprox(catalog.rates[0].inputPerMillion, 2, "standard not batch or long-context input")
@@ -2862,6 +2934,8 @@ private struct RunTests {
             ("complete lifetime trend", testLifetimeTrendIncludesAllAvailableHistory),
             ("repeated cumulative status snapshots", testRepeatedCumulativeSnapshotsDoNotRepeatRequest),
             ("compaction usage without double counting", testCompactionRecordsWithoutDoubleCountingSnapshots),
+            ("Astra request identity and tier pricing", testAstraRequestAndLongContext),
+            ("Astra migration", testAstraMigration),
             ("official pricing document parser", testPricingDocumentParser),
             ("automatic pricing merge and persistence", testAutomaticPricingMerge),
             ("pricing refresh scheduling and offline fallback", testPricingRefreshScheduling),

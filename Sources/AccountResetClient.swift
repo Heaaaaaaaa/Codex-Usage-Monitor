@@ -123,7 +123,7 @@ enum AccountResetClient {
             let data = try JSONSerialization.data(withJSONObject: value) + Data([10])
             do { try input.fileHandleForWriting.write(contentsOf: data) } catch { throw AccountResetError.requestFailed }
         }
-        try send(["id": 1, "method": "initialize", "params": ["clientInfo": ["name": "codex_usage_monitor", "version": "0.5.4"]]])
+        try send(["id": 1, "method": "initialize", "params": ["clientInfo": ["name": "codex_usage_monitor", "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"]]])
         let deadline = Date().addingTimeInterval(timeout)
         var buffer = Data()
         var bytes = [UInt8](repeating: 0, count: 65_536)

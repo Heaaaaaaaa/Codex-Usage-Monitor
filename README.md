@@ -14,7 +14,7 @@ A native macOS menu-bar app for tracking local Codex tokens and estimated API co
 
 Requires **macOS 13 or later**, on Apple silicon or Intel.
 
-1. Download [CodexUsageMonitor-0.5.5.dmg](https://github.com/Heaaaaaaaa/Codex-Usage-Monitor/releases/download/v0.5.5/CodexUsageMonitor-0.5.5.dmg).
+1. Download [CodexUsageMonitor-0.6.0.dmg](https://github.com/Heaaaaaaaa/Codex-Usage-Monitor/releases/download/v0.6.0/CodexUsageMonitor-0.6.0.dmg).
 2. Open the DMG and drag the app into **Applications**.
 3. Launch it, then click its menu-bar icon. Logs are read from `~/.codex` by default; change the folder in Settings if needed.
 
@@ -25,9 +25,9 @@ Enable **Settings > General > Launch at login** to start automatically. The adja
 ## Features
 
 - Token totals and estimated USD cost for Today, 7 days, 30 days, or lifetime.
-- Filters by project, chat, and model, with daily trends and previous-period comparisons.
+- Filters by project, chat, and model, with hourly, daily and monthly charts and previous-period comparisons.
 - Separate non-cached input, cached input, output, and reasoning totals.
-- Automatic official pricing updates, including GPT-6.1 Sol, with editable custom rates.
+- Automatic official pricing updates, including GPT-6.3 Astra, with editable custom rates.
 - Token/cost budgets, optional notifications, and locally reported usage-limit snapshots.
 - Optional account reset count and expiry sync through the signed-in Codex CLI, enabled in **Settings > General > Account reset sync**. No reset is consumed.
 - CSV export, settings import/export, launch at login, and light/dark appearance.
@@ -35,7 +35,7 @@ Enable **Settings > General > Launch at login** to start automatically. The adja
 
 ## Pricing and Privacy
 
-Costs use [OpenAI's Standard short-context API rates](https://developers.openai.com/api/docs/pricing). They are **API-equivalent estimates, not invoices or ChatGPT subscription charges**. Cache writes, tool charges, long-context multipliers, and other processing tiers are not included. Unknown or missing rates are marked as unpriced.
+Costs use [OpenAI's Standard API rates](https://developers.openai.com/api/docs/pricing). They are **API-equivalent estimates, not invoices or ChatGPT subscription charges**. GPT-6.3 Astra is included offline. Identified requests above 272,000 input tokens (including cached input) use published long-context rates when available. Custom rates stay flat. Aggregate counters use base rates. Cache writes, tool charges, regional adjustments and other processing tiers are excluded. Unknown or missing rates are marked as unpriced.
 
 Automatic pricing checks are enabled by default and run at most daily while the app is open. They preserve custom rates and deleted rows, keep saved prices offline, and can be disabled in **Settings > Rates**. Estimates use the current catalog, not historical invoice prices.
 
